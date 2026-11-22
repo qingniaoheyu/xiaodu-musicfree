@@ -549,7 +549,15 @@ class Handler(BaseHTTPRequestHandler):
                     ffmpeg,
                     "-hide_banner", "-loglevel", "error",
                     "-y",
-                    "-tls_verify", "0",
+                ]
+                # -tls_verify 是 TLS/HTTPS 协议专用选项。对 http:// 直链
+                # FFmpeg 会直接报 "Option tls_verify not found" 并以非 0 退出，
+                # 导致整首转码失败、小度拿到 500 后放弃播放（网易云很多曲目
+                # 返回的就是 http 直链，所以只有部分歌放不出来）。
+                # 因此只在 https 输入时才带这个开关。
+                if str(target).lower().startswith("https://"):
+                    cmd += ["-tls_verify", "0"]
+                cmd += [
                     "-headers", self._headers_str(headers),
                     "-i", target,
                     "-vn",

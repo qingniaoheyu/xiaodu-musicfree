@@ -10,6 +10,7 @@ Song 是一个轻量结构，带 source 标记，方便后续取流时知道该�
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -115,35 +116,77 @@ class MediaSource:
             merged = plugin_hits + [s for s in local_hits if s.title not in {x.title for x in plugin_hits}]
         return merged[:limit]
 
+    @staticmethod
+    def _norm_artist(name: str) -> str:
+        """歌手名归一化，用于比对。
+
+        网易云返回的歌手字段常有各种修饰，例如：
+            "李佳薇"  "李佳薇 (Jess Lee)"  "李佳薇/黄丽玲"  "李佳薇、xxx"
+        这里只保留主歌手（第一个分隔符之前），去掉括号补充说明和空格，
+        用于判断搜索结果是否真的属于同一个歌手。
+        """
+        s = (name or "").strip()
+        if not s:
+            return ""
+        # 多歌手用 / 、 , & feat. 等分隔，取第一个（主歌手）
+        s = re.split(r"[/、,，&]|\bfeat\.?\b|\bft\.?\b", s, maxsplit=1, flags=re.I)[0]
+        # 去掉括号补充：全角/半角圆括号、方括号
+        s = re.sub(r"[（(\[].*?[)）\]]", "", s)
+        return s.strip().lower()
+
     def search_with_related(self, keyword: str, limit: int = 20) -> list[Song]:
         """搜歌 + 同歌手扩展，返回播放队列。
 
-        第一首是精确匹配；后续是同歌手的其他歌（去重），实现"相关推荐"连播。
-        这样搜"甲乙丙丁"不会全是一堆翻唱，而是"李佳薇版 + 李佳薇其他歌"。
+        第一首是精确匹配；后续**只放同一歌手的其他歌**，实现"同歌手连播"。
+        这样搜"甲乙丙丁"得到的是"李佳薇版 + 李佳薇其他歌"，
+        而不是把搜索"李佳薇"时混进来的其他歌手（如黄丽玲）也塞进队列。
         """
         hits = self.search(keyword, limit=5)
         if not hits:
             return []
-        queue = [hits[0]]
-        seen = {hits[0].id}
-        # 用第一首的歌手名再搜，作为后续队列
-        artist = (hits[0].artist or "").strip()
-        if artist:
+
+        head = hits[0]
+        queue = [head]
+        seen_ids = {head.id}
+        seen_keys = {(head.title.strip().lower(), self._norm_artist(head.artist))}
+
+        def _push(song: Song, *, need_same_artist: str | None) -> bool:
+            """按需追加；返回是否真的加入。"""
+            if song.id in seen_ids:
+                return False
+            key = (song.title.strip().lower(), self._norm_artist(song.artist))
+            # 同一首歌不同 id（不同专辑/版本）也去重，避免"煎熬"播两遍
+            if key in seen_keys:
+                return False
+            if need_same_artist is not None:
+                if self._norm_artist(song.artist) != need_same_artist:
+                    return False
+            seen_ids.add(song.id)
+            seen_keys.add(key)
+            queue.append(song)
+            return True
+
+        # 用第一首的歌手名再搜，作为后续队列。只接受歌手一致的结果。
+        artist_key = self._norm_artist(head.artist)
+        if artist_key:
             try:
-                more = self.search(artist, limit=limit)
+                more = self.search(head.artist, limit=limit)
                 for m in more:
-                    if m.id not in seen and m.title != hits[0].title:
-                        seen.add(m.id)
-                        queue.append(m)
+                    if len(queue) >= limit:
+                        break
+                    _push(m, need_same_artist=artist_key)
             except Exception:  # noqa: BLE001
                 pass
-        # 如果同歌手扩展后队列还是太少（<3首），补上原搜索结果里剩下的
-        if len(queue) < 3:
+
+        # 同歌手扩展不够时，用原搜索结果补，但同样只保留同歌手
+        # （以前这里会把翻唱/别人的同名歌塞进来，正是"播放的歌手不对"的来源）
+        if len(queue) < 3 and artist_key:
             for h in hits[1:]:
-                if h.id not in seen:
-                    seen.add(h.id)
-                    queue.append(h)
-        return queue
+                if len(queue) >= limit:
+                    break
+                _push(h, need_same_artist=artist_key)
+
+        return queue[:limit]
 
     # ---------------- 取流 ----------------
     def resolve(self, song: Song) -> dict:

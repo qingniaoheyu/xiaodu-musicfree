@@ -62,7 +62,13 @@ function Start-VoiceBridge {
         $vbPy = Join-Path $ROOT 'voice_bridge.py'
         $vbOut = Join-Path $LOGDIR 'voice_bridge.log'
         $vbErr = Join-Path $LOGDIR 'voice_bridge.err'
-        Start-Process -FilePath 'python' -ArgumentList '-u',$vbPy -WorkingDirectory $ROOT -WindowStyle Hidden -RedirectStandardOutput $vbOut -RedirectStandardError $vbErr
+        # 先备份上一轮日志，避免无限增长覆盖；新文件由本次运行重写
+        if ((Test-Path $vbOut) -and ((Get-Item $vbOut).Length -gt 2MB)) {
+            Move-Item -Path $vbOut -Destination (Join-Path $LOGDIR 'voice_bridge.log.old') -Force
+        }
+        # -X utf8：让 Python 的 stdio 用 UTF-8，从源头避免在 GBK 控制台
+        # 编码 ▶ ⚠ 这类字符时抛 UnicodeEncodeError 打断播放逻辑。
+        Start-Process -FilePath 'python' -ArgumentList '-X','utf8','-u',$vbPy -WorkingDirectory $ROOT -WindowStyle Hidden -RedirectStandardOutput $vbOut -RedirectStandardError $vbErr
     }
 }
 
@@ -98,8 +104,11 @@ function Sync-BaseUrl {
 
 Write-Log '===== daemon started ====='
 
-# First boot: kill leftovers
-Get-Process -Name 'cloudflared' -ErrorAction SilentlyContinue | Stop-Process -Force
+# 注意：这里【不能】无条件杀掉 cloudflared。
+# 旧版本是 `Get-Process cloudflared | Stop-Process -Force`，每次 daemon 重启都会
+# 强杀隧道并重新建一条 quick tunnel，公网域名随之变化，正在播的音频当场断流。
+# 现在改成"缺了才起"，已存在的隧道直接复用，域名保持不变。
+Start-Tunnel
 Start-Sleep -Seconds 2
 
 Start-Server
