@@ -359,6 +359,34 @@ stop / next` 之后落盘（队列、序号、当前 URL、时长、推送时间
 **测试**：`test_playback_state.py` 增加到 13 项，新增 5 项覆盖接管成功、
 非播放不接管、进度太小不接管、状态太旧不接管、主动停止后不续播。
 
+### 2026-12-05：隧道 QUIC 频繁断线，播放中途「加载失败」并停播
+
+**现象**：小度播到一半提示「加载失败」并停止连播，且集中在网络较差的时段；
+`logs/daemon.log` 可见隧道被反复重拉。
+
+**根因**：`cloudflared` quick tunnel 默认走 QUIC(UDP)。本机网络下 QUIC
+握手/保活频繁超时——按 `logs/cloudflared.err` 统计，13.6 小时内断线 **225 次**、
+`Failed to dial` **266 次**。隧道一断，正在播那首歌的音频 URL 就取不到，
+小度表现为「加载失败」并停播。
+
+**修复**：`daemon.ps1` 的 `Start-Tunnel` 启动 cloudflared 时显式加
+`--protocol http2`，强制走 TCP，绕开 QUIC 的握手/保活问题：
+
+```powershell
+Start-Process -FilePath $CF -ArgumentList 'tunnel','--protocol','http2','--url',$target,'--no-autoupdate' -WindowStyle Hidden -RedirectStandardOutput $cfOut -RedirectStandardError $CFLOG
+```
+
+注意：`Start-Tunnel` 仍是「缺了才起」（复用已有 cloudflared），重启 daemon
+不会换域名；新参数只在 cloudflared 进程被重新拉起时生效。
+
+**验证**：改后隧道不再频繁重连，小度播放全程无中断；进程参数应为
+`cloudflared.exe tunnel --protocol http2 --url http://127.0.0.1:8765 --no-autoupdate`。
+（实际部署机已在跑这个参数。）
+
+**排查手法**：若再出现「播到一半加载失败」，先看 `logs/cloudflared.err`
+是否有成片的 `Failed to dial` / `timeout`；再确认 cloudflared 进程是否带
+`--protocol http2`。
+
 ## 八、版权声明
 
 音源来自网易云搜索 + B站音频，属于逆向接口使用。**仅限个人学习研究，请勿传播或商用。**
