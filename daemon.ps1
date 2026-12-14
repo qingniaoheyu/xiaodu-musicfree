@@ -48,7 +48,11 @@ function Start-Tunnel {
         Write-Log 'cloudflared not running, starting tunnel'
         $target = "http://127.0.0.1:$PORT"
         $cfOut = Join-Path $LOGDIR 'cf.out'
-        Start-Process -FilePath $CF -ArgumentList 'tunnel','--url',$target,'--no-autoupdate' -WindowStyle Hidden -RedirectStandardOutput $cfOut -RedirectStandardError $CFLOG
+        # --protocol http2：强制走 TCP 而非 QUIC(UDP)。
+        # 2026-12-05 诊断：本机网络下 QUIC 握手/保活频繁超时，13.6 小时内断线 225 次、
+        # Failed to dial 266 次，导致小度播放中途「加载失败」并停止连播。
+        # 实测 http2 连接稳定，故显式指定。
+        Start-Process -FilePath $CF -ArgumentList 'tunnel','--protocol','http2','--url',$target,'--no-autoupdate' -WindowStyle Hidden -RedirectStandardOutput $cfOut -RedirectStandardError $CFLOG
     }
 }
 
