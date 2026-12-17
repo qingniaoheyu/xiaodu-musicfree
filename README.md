@@ -24,6 +24,7 @@ xiaodu-musicfree/
 ├─ start-service.bat   开机自启入口（启动守护进程）
 ├─ mcp_auth.py         MCP 设备码授权（获取 access_token）
 ├─ mcp_exchange.py     用 device_code 换 token
+├─ token_manager.py    access_token 自动刷新（单飞锁/熔断/原子落盘）
 ├─ mcp_call.py         MCP 客户端（list_devices/speak/push_audio 等）
 ├─ voice_bridge.py     ★ 语音桥（轮询历史→搜歌→推送播放）
 ├─ test_playback_state.py  播放状态机回归测试（不连真机）
@@ -99,14 +100,29 @@ logs\current_url.txt    当前隧道域名
 
 ### 1. access_token 有效期 30 天
 
-`mcp_token.json` 里的 token 30 天过期。过期后重新授权：
+`mcp_token.json` 里的 access_token 30 天过期，**现在会自动刷新**
+（`token_manager.py`）：
+
+- 剩余有效期不足 3 天时自动刷新
+- MCP 调用遇到 401 时自动刷新一次并重试一次
+- 刷新失败（服务端拒绝）会熔断并提示重新授权；网络类失败不熔断、带退避重试
+- `refresh_token` 一次性，多进程通过 `.token.lock` 文件锁单飞，避免被用掉两次
+
+日常无需操作。需要查看/手动处理时：
 
 ```powershell
 cd C:\Users\Administrator\projects\xiaodu-musicfree
-python mcp_auth.py --appkey "AppKey" --secret "SecretKey"
+python token_manager.py status    # 查看状态（不打印密钥）
+python token_manager.py refresh   # 立即刷新
+python token_manager.py auth      # 重新走设备码授权
 ```
 
-（AppKey/SecretKey 在 [DuerOS MCP 控制台](https://dueros.baidu.com/dbp/mcp/console) 的应用详情页）
+AppKey/SecretKey 在 [DuerOS MCP 控制台](https://dueros.baidu.com/dbp/mcp/console)
+的应用详情页，保存在本地 `device.json` 的 `appkey` / `secret` 字段（该文件
+已被 `.gitignore` 排除）。
+
+**重要规则**（官方文档）：`refresh_token` 只能使用一次；刷新请求返回失败时
+旧的 `refresh_token` 立即失效，不得反复重试，必须重新授权。
 
 ### 2. 隧道域名漂移
 
@@ -122,7 +138,8 @@ Cloudflare quick tunnel 每次重启换域名。守护进程会自动同步，�
 
 1. **同音字错误**：小度语音识别可能把"孤勇者"听成"雇佣者"，需要优化（未实现同音字纠错）
 2. **小度原生广告**：播放时小度偶尔会插一句"扫码看APP放免费音乐"，无法通过 MCP 关闭
-3. **token 30天过期**：需要定期重新授权
+3. **token 30天过期**：已实现自动刷新（`token_manager.py`）；只有在
+   `refresh_token` 失效（刷新被拒）时才需要 `python token_manager.py auth` 重新授权
 4. **隧道域名漂移**：quick tunnel 不稳定
 5. **勿扰模式**：设备若开启勿扰，可能影响播放，需在小度设置里检查
 

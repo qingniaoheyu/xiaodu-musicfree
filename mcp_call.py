@@ -12,23 +12,43 @@ token 从 mcp_token.json 读取。
 
 import json
 import sys
+import urllib.error
 import urllib.request
+
+import token_manager
 
 MCP_URL = "https://xiaodu.baidu.com/dueros_mcp_server/mcp/"
 
 
 def load_token():
-    with open("mcp_token.json", "r", encoding="utf-8-sig") as f:
-        return json.load(f)["access_token"]
+    """取 access_token；快过期/已过期的会自动刷新（见 token_manager）。"""
+    return token_manager.get_access_token()
 
 
 class McpClient:
-    def __init__(self, token):
-        self.token = token
+    def __init__(self, token=None):
+        self.token = token if token else token_manager.get_access_token()
         self.session_id = None
         self.rpc_id = 0
 
     def _post(self, payload, timeout=30):
+        """发一次请求。
+
+        遇到 401 说明 access_token 失效：用 token_manager 刷一次新 token
+        重试一次。刷新被拒（TokenDead）会直接抛出，由调用方决定是否停服，
+        避免像以前那样每 3 秒刷一屏 401。
+        """
+        try:
+            return self._post_once(payload, timeout)
+        except urllib.error.HTTPError as e:
+            if e.code != 401:
+                raise
+            stale = self.token
+            self.token = token_manager.refresh(stale_access_token=stale)
+            self.session_id = None      # 换 token 后旧会话作废
+            return self._post_once(payload, timeout)
+
+    def _post_once(self, payload, timeout=30):
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(MCP_URL, data=body, method="POST")
         req.add_header("Content-Type", "application/json")

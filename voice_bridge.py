@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 
 import mcp_call
+import token_manager
 
 # ---------------------------------------------------------------------------
 # 日志编码加固（重要）
@@ -572,8 +573,8 @@ class Player:
 
 
 def load_token():
-    with open("mcp_token.json", "r", encoding="utf-8-sig") as f:
-        return json.load(f)["access_token"]
+    """取 access_token，快过期会自动刷新（见 token_manager）。"""
+    return token_manager.get_access_token()
 
 
 def get_history(client, limit=8):
@@ -609,11 +610,43 @@ def parse_command(query):
     return None, None
 
 
-def main():
-    token = load_token()
-    client = mcp_call.McpClient(token)
+# 授权不可用时的重试间隔（秒）。只在需要人重新授权时才会用到，
+# 所以给得比较长，避免把日志刷满。
+AUTH_RETRY_SEC = 300
+
+
+def _connect():
+    """建立 MCP 连接（access_token 快过期会自动刷新）。"""
+    client = mcp_call.McpClient()
     client.initialize()
     client.notify("notifications/initialized")
+    return client
+
+
+def _connect_forever():
+    """拿不到可用连接就一直等。
+
+    token 过期或被吊销时，这里只**周期性**提示一次，不再像以前那样
+    每 3 秒刷一屏 "HTTP Error 401"。等本机执行
+    `python token_manager.py auth`（或 refresh）后会自动接上，
+    不需要重启本进程。
+    """
+    while True:
+        try:
+            return _connect()
+        except token_manager.TokenDead as e:
+            log(f"  [X] 授权已失效：{e}")
+            log("      请在本机执行: python token_manager.py auth")
+            log(f"      {AUTH_RETRY_SEC} 秒后自动重试，授权完成后无需重启本进程")
+        except token_manager.TokenTransient as e:
+            log(f"  [!] 授权服务暂时不可用：{e}（{AUTH_RETRY_SEC} 秒后重试）")
+        except Exception as e:  # noqa: BLE001
+            log(f"  [!] 连接 MCP 服务器失败：{e}（{AUTH_RETRY_SEC} 秒后重试）")
+        time.sleep(AUTH_RETRY_SEC)
+
+
+def main():
+    client = _connect_forever()
 
     player = Player(client, state_path=STATE_PATH)
     last_ts = 0
@@ -764,6 +797,18 @@ def main():
                 if finished:
                     player.handle_finished(activity, offset_ms)
 
+        except token_manager.TokenDead as e:
+            # 授权已被吊销，且无法自动刷新 -> 先停播清队列，等人重新授权
+            log(f"[授权失效] {e}")
+            try:
+                player.stop(reason="授权失效", tell_device=False)
+            except Exception:  # noqa: BLE001
+                pass
+            client = _connect_forever()
+            player.client = client
+        except token_manager.TokenTransient as e:
+            log(f"[授权服务异常] {e}（稍后重试）")
+            time.sleep(15)
         except Exception as e:
             log(f"[错误] {e}")
 

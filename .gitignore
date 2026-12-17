@@ -1,5 +1,6 @@
-﻿# ===== Sensitive credentials (never commit) =====
+# ===== Sensitive credentials (never commit) =====
 mcp_token.json
+.token.lock
 device_code.json
 device.json
 *.token
